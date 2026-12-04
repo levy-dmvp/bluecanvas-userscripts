@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.3.0
+// @version      0.3.1
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -11,8 +11,8 @@
 // @grant        none
 // ==/UserScript==
 //
-// La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created,
-// deployments/validating, deployments/commented), qui prévient les relecteurs (Discord…).
+// La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created à la
+// soumission, deployments/commented), qui prévient les relecteurs (Discord…).
 //   - Prénoms proposés : bouton ⚙ du bloc « Relecteurs », une liste par navigateur (localStorage du site).
 //   - Formulaire de création ou brouillon (/deployments/create/…, /deployments/draft/…, /deployments/<n>
 //     d'un brouillon) : les cases écrivent dans l'éditeur de description ; l'enregistrement reste celui
