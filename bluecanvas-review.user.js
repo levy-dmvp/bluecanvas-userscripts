@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.2.0
+// @version      0.2.1
+// @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
 // @updateURL    https://raw.githubusercontent.com/levy-dmvp/bluecanvas-userscripts/main/bluecanvas-review.user.js
