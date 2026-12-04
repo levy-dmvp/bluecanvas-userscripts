@@ -9,7 +9,8 @@ Convention de remplacement : une ligne `review: Prénom, Prénom` dans la descri
 (ou dans un commentaire). Un webhook Blue Canvas branché sur un outil d'alerte (n8n, Discord…) lit
 cette ligne et prévient les personnes citées.
 
-Le script ajoute en bas à gauche des pages de déploiement un panneau « Relecteurs » à cases à cocher :
+Le script ajoute un bloc « Relecteurs » à cases à cocher : dans l'en-tête d'un déploiement (à côté
+de Status, From, To…, bouton ✎) et sous la description des formulaires de création et des brouillons.
 
 - **Création et brouillons** : les cases écrivent la ligne `review:` dans l'éditeur de description.
   On enregistre ensuite avec les boutons habituels de Blue Canvas.
@@ -26,7 +27,7 @@ Le script ajoute en bas à gauche des pages de déploiement un panneau « Relect
 2. Ouvrir
    [bluecanvas-review.user.js](https://raw.githubusercontent.com/levy-dmvp/bluecanvas-userscripts/main/bluecanvas-review.user.js)
    et cliquer « Installer ». Tampermonkey vérifie ensuite lui-même les nouvelles versions.
-3. Sur une page de déploiement, bouton ⚙ du panneau : saisir les prénoms proposés, séparés par des
+3. Bouton ⚙ du bloc « Relecteurs » : saisir les prénoms proposés, séparés par des
    virgules. La liste est gardée dans le navigateur ; utiliser la même graphie que l'outil d'alerte.
 
 Le script s'active sur `https://*.bluecanvas.io/*` et appelle l'API GraphQL de Blue Canvas avec la

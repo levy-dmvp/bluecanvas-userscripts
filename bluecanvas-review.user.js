@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.2.1
+// @version      0.3.0
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -11,13 +11,13 @@
 // @grant        none
 // ==/UserScript==
 //
-// La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created et
-// deployments/commented), qui prévient les relecteurs (Discord…).
-//   - Prénoms proposés : bouton ⚙ du panneau, une liste par navigateur (localStorage du site).
+// La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created,
+// deployments/validating, deployments/commented), qui prévient les relecteurs (Discord…).
+//   - Prénoms proposés : bouton ⚙ du bloc « Relecteurs », une liste par navigateur (localStorage du site).
 //   - Formulaire de création ou brouillon (/deployments/create/…, /deployments/draft/…, /deployments/<n>
 //     d'un brouillon) : les cases écrivent dans l'éditeur de description ; l'enregistrement reste celui
 //     de Blue Canvas, aucun commentaire.
-//   - Page d'un déploiement soumis (/deployments/<n>) : « Enregistrer » met à jour la description (mutation
+//   - Page d'un déploiement soumis (/deployments/<n>) : bloc dans l'en-tête ; « Enregistrer » met à jour la description (mutation
 //     native UpdateDeploymentDescription) et poste un commentaire « review: … » pour les seuls relecteurs
 //     jamais pingés sur ce déploiement (absents de l'ancienne ligne et des commentaires review:). Retirer
 //     quelqu'un ne poste rien.
@@ -99,7 +99,7 @@
   }
 
   /** Enregistre la sélection sur un déploiement existant ; renvoie les prénoms pingés par commentaire. */
-  async function save(number, names) {
+  async function persist(number, names) {
     const cur = await load(number);
     const pinged = new Set(
       [cur.description, ...cur.comments.map((c) => c.body)].flatMap(parse).map(fold)
@@ -149,107 +149,141 @@
     ed.emit('blur', { editor: ed, event: new FocusEvent('blur'), transaction: ed.state.tr });
   }
 
-  // --- Panneau ------------------------------------------------------------------------------------
+  // --- Affichage ---------------------------------------------------------------------------------
 
-  let panel = null;
+  let panel = null; // bloc inséré dans la page ; retiré = reconstruit au tick suivant
 
-  function render(selected, onChange, footer) {
-    panel?.remove();
-    panel = document.createElement('div');
-    panel.style.cssText =
-      'position:fixed;left:12px;bottom:64px;z-index:9999;background:#fff;border:1px solid #c9c9c9;' +
-      'border-radius:6px;padding:8px 10px;font:13px/1.4 sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.15);max-width:260px';
-    const title = document.createElement('div');
-    title.textContent = 'Relecteurs ';
-    title.style.cssText = 'font-weight:bold;margin-bottom:4px';
-    const gear = document.createElement('button');
-    gear.textContent = '⚙';
-    gear.title = 'Modifier la liste des prénoms';
-    gear.style.cssText = 'border:0;background:none;cursor:pointer;padding:0 2px';
-    gear.addEventListener('click', configure);
-    title.append(gear);
-    panel.append(title);
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+
+  /** Bouton qui ne soumet jamais le formulaire où il se trouve. */
+  function button(text, cls, title) {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    if (title) b.title = title;
+    return b;
+  }
+
+  /** Cases des prénoms de la liste et de ceux déjà dans la ligne, plus ⚙ pour éditer la liste. */
+  function checkboxes(selected, onChange) {
+    const wrap = el('div');
     const list = reviewers();
-    if (!list.length) {
-      const hint = document.createElement('div');
-      hint.textContent = '⚙ pour saisir les prénoms';
-      hint.style.color = '#555';
-      panel.append(hint);
-    }
     const names = [...list, ...selected.filter((n) => !list.includes(n))];
+    if (!names.length) wrap.append(el('span', 'slds-text-color_weak', 'Aucun prénom : ⚙ pour en saisir. '));
     const boxes = names.map((n) => {
-      const label = document.createElement('label');
-      label.style.cssText = 'display:inline-block;margin-right:10px;white-space:nowrap;cursor:pointer';
-      const cb = document.createElement('input');
+      const label = el('label');
+      label.style.cssText = 'display:inline-flex;align-items:center;margin-right:.75rem;white-space:nowrap;cursor:pointer';
+      const cb = el('input');
       cb.type = 'checkbox';
       cb.value = n;
       cb.checked = selected.includes(n);
-      cb.style.marginRight = '3px';
+      cb.style.marginRight = '.25rem';
       label.append(cb, n);
-      panel.append(label);
+      wrap.append(label);
       return cb;
     });
     const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
     boxes.forEach((b) => b.addEventListener('change', () => onChange(picked())));
-    if (footer) panel.append(footer(picked));
-    document.body.append(panel);
+    const gear = button('⚙', 'slds-button slds-button_icon', 'Modifier la liste des prénoms');
+    gear.addEventListener('click', configure);
+    wrap.append(gear);
+    return wrap;
   }
 
-  function showPage(number) {
-    const status = document.createElement('div');
-    status.style.cssText = 'margin-top:6px;color:#555';
-    let btn = null;
-    const footer = (picked) => {
-      const wrap = document.createElement('div');
-      wrap.style.marginTop = '6px';
-      btn = document.createElement('button');
-      btn.textContent = 'Enregistrer';
-      btn.disabled = true;
-      btn.style.cssText = 'padding:2px 10px;cursor:pointer';
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        status.textContent = 'Enregistrement…';
-        try {
-          const added = await save(number, picked());
-          status.textContent = added.length ? 'Enregistré, ping : ' + added.join(', ') : 'Enregistré, aucun ping';
-          setTimeout(() => location.reload(), 1200);
-        } catch (e) {
-          status.textContent = 'Erreur : ' + e.message;
-          btn.disabled = false;
-        }
-      });
-      wrap.append(btn, status);
-      return wrap;
-    };
-    pending = true;
-    load(number)
-      .then((cur) => {
-        if (location.pathname !== '/deployments/' + number) return;
-        // Un brouillon s'ouvre en formulaire : écrire par l'API serait écrasé par son enregistrement.
-        if (cur.isDraft) return waitEditor();
-        render(parse(cur.description), () => {
-          btn.disabled = false;
-          status.textContent = '';
-        }, footer);
-      })
-      .catch((e) => console.warn('[relecteurs]', e))
-      .finally(() => (pending = false));
+  /** Bloc « Relecteurs » de l'en-tête d'un déploiement soumis, avec menu déroulant. */
+  function headerBlock(number, description) {
+    const current = parse(description);
+    const li = el('li', 'slds-page-header__detail-block');
+    li.style.position = 'relative';
+    li.append(el('div', 'slds-text-title slds-truncate', 'Relecteurs'));
+    const value = el('span', 'inline-flex items-center');
+    const summary = el('span', current.length ? '' : 'slds-text-color_weak', current.join(', ') || '—');
+    const edit = button(
+      '✎',
+      'slds-button slds-button_icon slds-button_icon-border slds-button_icon-x-small slds-m-left_xx-small',
+      'Choisir les relecteurs'
+    );
+    value.append(summary, edit);
+    li.append(value);
+
+    // Blue Canvas passe ses .slds-dropdown en position fixed (menus flottants) : on l'ancre au bloc.
+    const menu = el('div', 'slds-dropdown');
+    menu.style.cssText =
+      'display:none;position:absolute;top:100%;right:0;left:auto;transform:none;margin-top:.25rem;' +
+      'padding:.5rem .75rem;min-width:18rem;max-width:22rem;white-space:normal';
+    const status = el('div', 'slds-text-color_weak slds-m-top_x-small');
+    const save = button('Enregistrer', 'slds-button slds-button_brand slds-m-top_x-small');
+    save.disabled = true;
+    let picked = current;
+    menu.append(
+      checkboxes(current, (names) => {
+        picked = names;
+        save.disabled = false;
+        status.textContent = '';
+      }),
+      save,
+      status
+    );
+    li.append(menu);
+
+    edit.addEventListener('click', () => (menu.style.display = menu.style.display === 'none' ? 'block' : 'none'));
+    document.addEventListener('click', (e) => {
+      if (!li.contains(e.target)) menu.style.display = 'none';
+    });
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      status.textContent = 'Enregistrement…';
+      try {
+        const added = await persist(number, picked);
+        status.textContent = added.length ? 'Enregistré, ping : ' + added.join(', ') : 'Enregistré, aucun ping';
+        setTimeout(() => location.reload(), 1200);
+      } catch (e) {
+        status.textContent = 'Erreur : ' + e.message;
+        save.disabled = false;
+      }
+    });
+    return li;
   }
 
-  function waitEditor() {
+  /** Champ « Relecteurs » sous la description d'un formulaire (création, brouillon). */
+  function formBlock(ed) {
+    const box = el('div', 'slds-form-element slds-m-top_x-small');
+    box.append(el('span', 'slds-form-element__label', 'Relecteurs'));
+    box.append(checkboxes(parse(editorText(ed)), (names) => writeEditor(ed, names)));
+    return box;
+  }
+
+  /** Attend un élément de la page (rendu asynchrone de Blue Canvas) ; null si la page a changé. */
+  function waitFor(find) {
     const path = location.pathname;
     return new Promise((done) => {
       const t = setInterval(() => {
-        if (location.pathname !== path || formPage()) clearInterval(t), done();
-      }, 500);
+        const found = find();
+        if (found || location.pathname !== path) clearInterval(t), done(location.pathname === path ? found : null);
+      }, 300);
     });
   }
 
-  function formPage() {
-    const ed = editor();
-    if (!ed) return false;
-    render(parse(editorText(ed)), (names) => writeEditor(ed, names));
-    return true;
+  async function showPage(number) {
+    const cur = await load(number);
+    // Un brouillon s'ouvre en formulaire : écrire par l'API serait écrasé par son enregistrement.
+    if (cur.isDraft) return formPage();
+    const row = await waitFor(() => document.querySelector('.slds-page-header__detail-row'));
+    if (!row) return;
+    panel = headerBlock(number, cur.description);
+    row.append(panel);
+  }
+
+  async function formPage() {
+    const ed = await waitFor(editor);
+    const field = ed?.options.element.closest('.slds-form-element');
+    if (!field) return;
+    panel = formBlock(ed);
+    field.after(panel);
   }
 
   // --- Routage (SPA) ------------------------------------------------------------------------------
@@ -262,14 +296,16 @@
     const show = path.match(/^\/deployments\/(\d+)$/);
     const form = /^\/deployments\/(create|draft)\//.test(path);
     if (path === route && (pending || panel?.isConnected || !(show || form))) return;
-    if (form && !editor()) return; // éditeur pas encore monté : on réessaie au tick suivant
     route = path;
     panel?.remove();
     panel = null;
-    if (show) showPage(+show[1]);
-    else if (form) formPage();
+    if (!show && !form) return;
+    pending = true;
+    (show ? showPage(+show[1]) : formPage())
+      .catch((e) => console.warn('[relecteurs]', e))
+      .finally(() => (pending = false));
   }
 
   setInterval(tick, 1000);
-  window.BCReview = { parse, withLine, save, reviewers };
+  window.BCReview = { parse, withLine, save: persist, reviewers };
 })();
