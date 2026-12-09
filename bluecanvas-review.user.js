@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.4.0
+// @version      0.4.1
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -518,6 +518,16 @@
     }
   }
 
+  let watched = null; // tableau observé : les lignes de « View More » sont filtrées dès leur insertion
+
+  function watchTable() {
+    const table = document.querySelector('section.slds-card table');
+    if (!table || table === watched) return;
+    watched = table;
+    // Seules les lignes ajoutées ou remplacées par Blue Canvas déclenchent : le filtre ne touche qu'aux styles.
+    new MutationObserver(() => applyFilter()).observe(table, { childList: true, subtree: true });
+  }
+
   /** Pose les sélecteurs sur une liste de déploiements (rendu asynchrone, re-rendus de Vue). */
   function listTick() {
     const target = [...document.querySelectorAll('.slds-card__header .bc-combobox')].find(
@@ -525,6 +535,7 @@
     );
     if (!target) return;
     if (!target.parentElement.querySelector('.bcr-filter')) addFilters(target);
+    watchTable();
     applyFilter();
   }
 
