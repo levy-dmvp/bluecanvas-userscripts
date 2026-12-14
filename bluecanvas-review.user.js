@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.6.0
+// @version      0.6.1
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -13,7 +13,8 @@
 //
 // La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created à la
 // soumission, deployments/commented), qui prévient les relecteurs (Discord…).
-//   - Réglages : onglet ⚙ collé au bord droit de chaque page (ou ⚙ du bloc « Relecteurs ») : adresse du
+//   - Réglages : onglet ⚙ collé au bord droit de chaque page (ou ⚙ du bloc « Relecteurs »), ouverts
+//     d'eux-mêmes à chaque chargement tant qu'ils ne sont pas remplis : adresse du
 //     flux n8n « BlueCanvas - Approbation » et jeton Discord (/bluecanvas), gardés par navigateur
 //     (localStorage du site). n8n donne la liste des prénoms et qui est la personne du jeton.
 //   - Nouvelle demande (/deployments/create/…) : titre vide pré-rempli « [Prénom] ».
@@ -66,6 +67,38 @@
 
   const me = () => stored(ME_KEY, '');
   const configured = () => !!(stored(URL_KEY, '') && stored(TOKEN_KEY, ''));
+
+  // --- Cache de l'onglet : dernier état connu d'un déploiement, affiché aussitôt puis relu ----------
+
+  const CACHE_KEY = 'bcReview.cache'; // sessionStorage : numéro → { deployment, approvals, t }
+  const CACHE_MAX = 50;
+
+  function cacheAll() {
+    try {
+      return JSON.parse(sessionStorage.getItem(CACHE_KEY) || '{}') || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  const cached = (number) => cacheAll()[number] || {};
+
+  /** Met à jour l'entrée d'un numéro ; une clé à undefined l'oublie (JSON.stringify la retire). */
+  function remember(number, patch) {
+    const all = cacheAll();
+    all[number] = { ...all[number], ...patch, t: Date.now() };
+    Object.keys(all)
+      .sort((a, b) => all[b].t - all[a].t)
+      .slice(CACHE_MAX)
+      .forEach((k) => delete all[k]);
+    try {
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(all));
+    } catch (e) {
+      // cache facultatif
+    }
+  }
+
+  const forgetAll = () => sessionStorage.removeItem(CACHE_KEY);
 
   // --- n8n (flux « BlueCanvas - Approbation ») -----------------------------------------------------
 
@@ -186,6 +219,7 @@
         status.textContent = 'Impossible d\'enregistrer : ' + e.message;
         return;
       }
+      forgetAll(); // approbations gardées pour l'ancien jeton
       panel?.remove(); // reconstruit au tick suivant
       if (!configured()) return closeSettings();
       save.disabled = true;
@@ -280,7 +314,9 @@
       'query($n:Int!){deployment(number:$n){id isDraft title description} deploymentDiscussion(number:$n){body}}',
       { n: number }
     );
-    return { ...d.deployment, description: d.deployment.description || '', comments: d.deploymentDiscussion };
+    const cur = { ...d.deployment, description: d.deployment.description || '', comments: d.deploymentDiscussion };
+    remember(number, { deployment: { isDraft: cur.isDraft, title: cur.title || '', description: cur.description } });
+    return cur;
   }
 
   /** Enregistre la sélection sur un déploiement existant ; renvoie les prénoms pingés par commentaire. */
@@ -289,10 +325,12 @@
     const pinged = new Set(
       [cur.description, ...cur.comments.map((c) => c.body)].flatMap(parse).map(fold)
     );
+    const description = withLine(cur.description, names);
     await gql(
       'mutation($id:ID!,$description:String!){updateDeployment(input:{id:$id,description:$description}){deployment{id}}}',
-      { id: cur.id, description: withLine(cur.description, names) }
+      { id: cur.id, description }
     );
+    remember(number, { deployment: { isDraft: cur.isDraft, title: cur.title || '', description } });
     const added = names.filter((n) => !pinged.has(fold(n)));
     if (added.length) {
       await gql(
@@ -345,6 +383,17 @@
     return e;
   }
 
+  /** Petit spinner SLDS, à la place d'une valeur en cours de chargement. */
+  function spinner() {
+    const box = el('span');
+    box.style.cssText = 'display:inline-block;position:relative;width:1.25rem;height:1rem;vertical-align:middle';
+    const s = el('div', 'slds-spinner slds-spinner_xx-small slds-spinner_brand');
+    s.setAttribute('role', 'status');
+    s.append(el('span', 'slds-assistive-text', 'Chargement'), el('div', 'slds-spinner__dot-a'), el('div', 'slds-spinner__dot-b'));
+    box.append(s);
+    return box;
+  }
+
   /** Bouton qui ne soumet jamais le formulaire où il se trouve. */
   function button(text, cls, title) {
     const b = el('button', cls, text);
@@ -379,19 +428,29 @@
     return wrap;
   }
 
-  /** Bloc « Relecteurs » de l'en-tête d'un déploiement soumis, avec menu déroulant. */
+  /**
+   * Bloc « Relecteurs » de l'en-tête d'un déploiement soumis, avec menu déroulant. Description
+   * undefined : pas encore lue, bloc avec spinner remplacé à l'arrivée des données.
+   */
   function headerBlock(number, description) {
-    const current = parse(description);
+    const loading = description === undefined;
+    const current = loading ? [] : parse(description);
     const li = el('li', 'slds-page-header__detail-block');
     li.style.position = 'relative';
     li.append(el('div', 'slds-text-title slds-truncate', 'Relecteurs'));
     const value = el('span', 'inline-flex items-center');
-    const summary = el('span', current.length ? '' : 'slds-text-color_weak', current.join(', ') || '—');
+    const summary = el(
+      'span',
+      (current.length ? '' : 'slds-text-color_weak ') + 'bcr-summary',
+      loading ? '' : current.join(', ') || '—'
+    );
+    if (loading) summary.append(spinner());
     const edit = button(
       '✎',
       'slds-button slds-button_icon slds-button_icon-border slds-button_icon-x-small slds-m-left_xx-small',
       'Choisir les relecteurs'
     );
+    edit.disabled = loading;
     value.append(summary, edit);
     li.append(value);
 
@@ -439,12 +498,17 @@
     return isNaN(d) ? '' : d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   };
 
-  /** Bloc « Approbations » de l'en-tête : qui a approuvé (n8n), et bouton Approuver / Retirer. */
-  function approvalsBlock(number, title) {
+  /**
+   * Bloc « Approbations » de l'en-tête : qui a approuvé (n8n), et bouton Approuver / Retirer.
+   * title() : titre connu au moment du clic (lu dans le MP n8n) ; status : appel « status » déjà lancé.
+   * Le dernier état gardé s'affiche aussitôt, bouton inactif jusqu'à la réponse de n8n.
+   */
+  function approvalsBlock(number, title, status) {
     const li = el('li', 'slds-page-header__detail-block bcr-approvals');
     li.append(el('div', 'slds-text-title slds-truncate', 'Approbations'));
     const value = el('span', 'inline-flex items-center');
-    const summary = el('span', 'slds-text-color_weak', '…');
+    const summary = el('span', 'slds-text-color_weak');
+    summary.append(spinner());
     summary.style.whiteSpace = 'nowrap';
     const act = button('', 'slds-button slds-button_neutral slds-button_small slds-m-left_x-small');
     act.style.display = 'none';
@@ -452,7 +516,7 @@
     li.append(value);
 
     let mine = false;
-    const show = (list) => {
+    const show = (list, fresh) => {
       mine = list.some((a) => a.me);
       summary.className = list.length ? 'slds-text-color_success' : 'slds-text-color_weak';
       summary.textContent = list.length ? '✅ ' + list.map((a) => a.name).join(', ') : 'Aucune';
@@ -461,30 +525,46 @@
       act.title = mine ? 'Retirer mon approbation' : 'Approuver ce déploiement en mon nom';
       act.className = 'slds-button slds-button_small slds-m-left_x-small ' + (mine ? 'slds-button_neutral' : 'slds-button_brand');
       act.style.display = '';
-      act.disabled = false;
+      act.disabled = !fresh;
     };
     const fail = (e) => {
       summary.className = 'slds-text-color_error';
       summary.textContent = e.message;
       act.disabled = false;
     };
-    const call = (action) =>
-      api(action, { deployment: number, deployments: [number], title })
+    // Réponses dans l'ordre des appels : un « status » parti avant un clic ne réécrit pas son résultat.
+    let sent = 0;
+    let applied = 0;
+    const handle = (request) => {
+      const id = ++sent;
+      return request
         .then((r) => {
           const list = r.approvals?.[number];
           if (!Array.isArray(list)) throw new Error('réponse de n8n incomplète');
-          show(list);
+          if (id < applied) return;
+          applied = id;
+          remember(number, { approvals: list });
+          show(list, true);
         })
-        .catch(fail);
+        .catch((e) => {
+          if (id < applied) return;
+          applied = id;
+          remember(number, { approvals: undefined });
+          fail(e);
+        });
+    };
+    const call = (action) => handle(api(action, { deployment: number, deployments: [number], title: title() }));
 
     if (!configured()) {
       summary.textContent = '⚙ à régler (à droite de la page)';
     } else {
-      call('status');
+      const known = cached(number).approvals;
+      if (Array.isArray(known)) show(known, false);
+      handle(status || api('status', { deployment: number, deployments: [number] }));
     }
     act.addEventListener('click', () => {
       act.disabled = true;
-      summary.textContent = '…';
+      summary.replaceChildren(spinner());
       call(mine ? 'unapprove' : 'approve');
     });
     return li;
@@ -498,39 +578,89 @@
     return box;
   }
 
-  /** Attend un élément de la page (rendu asynchrone de Blue Canvas) ; null si la page a changé. */
-  function waitFor(find) {
-    const path = location.pathname;
+  /**
+   * Attend un élément de la page (rendu asynchrone de Blue Canvas), dès la mutation qui l'ajoute ;
+   * null si alive() devient faux (page quittée).
+   */
+  function waitFor(find, alive) {
     return new Promise((done) => {
-      const t = setInterval(() => {
+      const finish = (v) => {
+        obs.disconnect();
+        clearInterval(t);
+        done(v);
+      };
+      const check = () => {
+        if (!alive()) return finish(null);
         const found = find();
-        if (found || location.pathname !== path) clearInterval(t), done(location.pathname === path ? found : null);
-      }, 300);
+        if (found) finish(found);
+      };
+      const obs = new MutationObserver(check);
+      obs.observe(document.body, { childList: true, subtree: true });
+      const t = setInterval(check, 250); // repli : propriété posée sans mutation (éditeur tiptap)
+      check();
     });
   }
 
-  async function showPage(number) {
-    const path = location.pathname;
-    const cur = await load(number);
-    if (location.pathname !== path) return; // page quittée pendant la lecture : rien à accrocher
-    // Un brouillon s'ouvre en formulaire : écrire par l'API serait écrasé par son enregistrement.
-    if (cur.isDraft) return formPage();
-    const row = await waitFor(() => document.querySelector('.slds-page-header__detail-row'));
-    if (!row || location.pathname !== path) return;
-    panel = headerBlock(number, cur.description);
-    row.append(panel);
-    const approvals = approvalsBlock(number, cur.title || '');
-    row.append(approvals);
-    // Retiré avec le bloc Relecteurs : les deux sont reconstruits ensemble au tick suivant.
-    new MutationObserver((_, obs) => {
-      if (!panel?.isConnected) approvals.remove(), obs.disconnect();
-    }).observe(row, { childList: true });
+  /**
+   * Page d'un déploiement : GraphQL, n8n et l'attente de l'en-tête partent ensemble. Les blocs sont
+   * posés dès que l'en-tête existe, avec le dernier état connu de l'onglet ou un spinner, puis remplis.
+   */
+  async function showPage(number, alive) {
+    const known = cached(number).deployment;
+    let draft = false;
+    let title = known?.title || '';
+    let description = known?.description; // undefined : pas encore lue
+    const data = load(number);
+    const status = configured() ? api('status', { deployment: number, deployments: [number] }) : null;
+    status?.catch(() => {}); // consommé par le bloc ; ignoré si la page n'en a pas
+
+    let shown; // description affichée par le bloc posé
+    const place = () =>
+      waitFor(() => document.querySelector('.slds-page-header__detail-row'), () => alive() && !draft).then((row) => {
+        if (!row) return;
+        shown = description;
+        panel = headerBlock(number, shown);
+        row.append(panel);
+        const approvals = approvalsBlock(number, () => title, status);
+        row.append(approvals);
+        // Retiré avec le bloc Relecteurs : les deux sont reconstruits ensemble au tick suivant.
+        new MutationObserver((_, obs) => {
+          if (!panel?.isConnected) approvals.remove(), obs.disconnect();
+        }).observe(row, { childList: true });
+      });
+    // Connu comme brouillon : on attend GraphQL (il a pu être soumis depuis) avant de poser quoi que ce soit.
+    let placed = known?.isDraft ? null : place();
+
+    let cur;
+    try {
+      cur = await data;
+    } catch (e) {
+      await placed;
+      const summary = alive() && shown === undefined && panel?.querySelector('.bcr-summary');
+      if (summary) (summary.className = 'slds-text-color_error bcr-summary'), (summary.textContent = 'Erreur : ' + e.message);
+      throw e;
+    }
+    if (!alive()) return; // page quittée pendant la lecture
+    if (cur.isDraft) {
+      draft = true;
+      panel?.remove();
+      panel = null;
+      return formPage(alive);
+    }
+    title = cur.title || '';
+    description = cur.description;
+    await (placed || (placed = place()));
+    if (!alive() || !panel?.isConnected || shown === description) return;
+    const next = headerBlock(number, description);
+    shown = description;
+    panel.replaceWith(next);
+    panel = next;
   }
 
-  async function formPage() {
-    const ed = await waitFor(editor);
+  async function formPage(alive) {
+    const ed = await waitFor(editor, alive);
     const field = ed?.options.element.closest('.slds-form-element');
-    if (!field) return;
+    if (!field || !alive()) return;
     panel = formBlock(ed);
     field.after(panel);
     if (location.pathname.startsWith('/deployments/create/')) prefixTitle();
@@ -768,9 +898,11 @@
     if (!active) loadedAt = -1;
     const count = document.querySelector('.bcr-count');
     if (count) {
-      count.textContent = !active
+      const text = !active
         ? ''
         : shown + ' / ' + rows.length + (waiting || load === 'loading' ? ' …' : load === 'limit' ? ' (limite)' : '');
+      // Réécrire le même texte serait une mutation : l'observateur de la page relancerait le tick.
+      if (count.textContent !== text) count.textContent = text;
       count.title =
         load === 'limit'
           ? 'Gardées / chargées. Chargement arrêté à ' + LOAD_LIMIT + ' lignes : « View More » pour la suite'
@@ -803,6 +935,7 @@
 
   let route = null;
   let pending = false;
+  let runs = 0; // numéro de la dernière construction : une plus ancienne encore en attente n'accroche rien
 
   function tick() {
     settingsTab();
@@ -814,15 +947,45 @@
     route = path;
     panel?.remove();
     panel = null;
+    const run = ++runs;
     if (!show && !form) return;
+    const alive = () => run === runs && location.pathname === path;
     pending = true;
-    (show ? showPage(+show[1]) : formPage())
+    (show ? showPage(+show[1], alive) : formPage(alive))
       .catch((e) => console.warn('[relecteurs]', e))
-      .finally(() => (pending = false));
+      .finally(() => run === runs && (pending = false));
   }
 
-  // Une relecture par chargement de page : prénoms et identité suivent la liste de n8n.
+  // Tick au plus une fois par image, dès qu'une navigation ou un rendu de Blue Canvas a lieu. Onglet
+  // masqué : pas d'image, setTimeout à la place.
+  let queued = false;
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    (document.hidden ? setTimeout : requestAnimationFrame)(() => {
+      queued = false;
+      tick();
+    });
+  }
+
+  // Navigation de la SPA : la lecture GraphQL part avant même le rendu de la nouvelle page.
+  for (const m of ['pushState', 'replaceState']) {
+    const native = history[m];
+    history[m] = function () {
+      const r = native.apply(this, arguments);
+      schedule();
+      return r;
+    };
+  }
+  addEventListener('popstate', schedule);
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  // Filet : relance de « View More » sans réponse (loadMore) et tout changement sans mutation.
+  setInterval(schedule, 1000);
+
+  // Une relecture par chargement de page : prénoms et identité suivent la liste de n8n. Sans adresse
+  // ou jeton, rien ne marche : la fenêtre de réglages s'ouvre d'elle-même à chaque chargement.
   if (configured()) refresh().catch((e) => console.warn('[relecteurs] n8n :', e.message));
-  setInterval(tick, 1000);
+  else configure();
+  schedule();
   window.BCReview = { parse, withLine, save: persist, reviewers, me };
 })();

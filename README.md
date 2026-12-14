@@ -20,6 +20,10 @@ de Status, From, To…, bouton ✎) et sous la description des formulaires de cr
   Le commentaire sert d'alerte : Blue Canvas n'envoie aucun webhook quand une description change.
 - À l'ouverture, les cases reprennent la ligne `review:` déjà présente. Le reste de la description
   n'est jamais modifié.
+- **Affichage** : les blocs « Relecteurs » et « Approbations » apparaissent en même temps que l'en-tête
+  de Blue Canvas, avec un petit spinner le temps que les données arrivent. Un déploiement déjà ouvert
+  dans l'onglet affiche aussitôt son dernier état connu, relu en arrière-plan ; le bouton
+  « Approuver » / « Retirer » reste grisé jusqu'à la réponse de n8n.
 - **Nouvelle demande** : titre vide pré-rempli `[Prénom] `, d'après le jeton.
 - **Approbations** (en-tête d'un déploiement soumis) : qui a approuvé, date au survol, bouton
   « Approuver » / « Retirer ». Les approbations sont gardées par n8n, au nom de la personne du jeton
@@ -49,7 +53,9 @@ bouton pour recevoir ton jeton en MP.
    - **Jeton** : celui de l'étape 3 (champ masqué, bouton « Afficher »).
 
    « Enregistrer » vérifie auprès de n8n et affiche « Connecté : Prénom ». Les deux sont gardés dans
-   ce navigateur seulement (localStorage du site Blue Canvas).
+   ce navigateur seulement (localStorage du site Blue Canvas). Tant que l'un des deux manque, la
+   fenêtre de réglages s'ouvre d'elle-même à chaque chargement de page (« Annuler » la ferme jusqu'au
+   prochain).
 
 La liste des prénoms vient de n8n (table prénom → comptes Discord du flux) : plus rien à saisir, et
 seuls des prénoms connus de l'alerte sont proposés.
