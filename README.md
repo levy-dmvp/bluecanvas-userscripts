@@ -20,8 +20,13 @@ de Status, From, To…, bouton ✎) et sous la description des formulaires de cr
   Le commentaire sert d'alerte : Blue Canvas n'envoie aucun webhook quand une description change.
 - À l'ouverture, les cases reprennent la ligne `review:` déjà présente. Le reste de la description
   n'est jamais modifié.
+- **Nouvelle demande** : titre vide pré-rempli `[Prénom] `, d'après le jeton.
+- **Approbations** (en-tête d'un déploiement soumis) : qui a approuvé, date au survol, bouton
+  « Approuver » / « Retirer ». Les approbations sont gardées par n8n, au nom de la personne du jeton
+  (le compte Blue Canvas partagé ne permet qu'une approbation native). n8n envoie un message privé
+  Discord à l'auteur (préfixe du titre). Aucune règle : qui doit approuver reste une règle d'équipe.
 - **Liste des déploiements** (toutes les vues : All Open, Validated…) : deux filtres « Auteur » et
-  « Relecteur » à droite de Source et Target, avec les prénoms de ⚙. Auteur = préfixe du titre
+  « Relecteur » à droite de Source et Target, avec les prénoms de n8n. Auteur = préfixe du titre
   (`[Levy] …`, `[ OLIVIER ] …`), seule trace de l'auteur sur un compte partagé ; Relecteur = ligne
   `review:` de la description, lue en une requête pour les lignes affichées. Blue Canvas ne sait pas
   filtrer par personne : tant qu'un filtre est actif, le script clique lui-même sur « View More »
@@ -31,15 +36,26 @@ de Status, From, To…, bouton ✎) et sous la description des formulaires de cr
 
 ### Installation
 
-1. Installer l'extension Tampermonkey.
+Sur Discord, la commande `/bluecanvas` donne tout (réponse visible de toi seul) : liens, adresse n8n,
+bouton pour recevoir ton jeton en MP.
+
+1. Installer l'extension [Tampermonkey](https://www.tampermonkey.net/).
 2. Ouvrir
    [bluecanvas-review.user.js](https://raw.githubusercontent.com/levy-dmvp/bluecanvas-userscripts/main/bluecanvas-review.user.js)
    et cliquer « Installer ». Tampermonkey vérifie ensuite lui-même les nouvelles versions.
-3. Bouton ⚙ du bloc « Relecteurs » : saisir les prénoms proposés, séparés par des
-   virgules. La liste est gardée dans le navigateur ; utiliser la même graphie que l'outil d'alerte.
+3. Sur Discord, `/bluecanvas` puis « Recevoir mon jeton par MP ». En redemander un remplace l'ancien.
+4. Onglet ⚙ collé au bord droit de la page Blue Canvas (ou bouton ⚙ du bloc « Relecteurs ») :
+   - **Adresse n8n** : URL du webhook du flux « BlueCanvas - Approbation » (`…/webhook/bluecanvas-api`) ;
+   - **Jeton** : celui de l'étape 3 (champ masqué, bouton « Afficher »).
+
+   « Enregistrer » vérifie auprès de n8n et affiche « Connecté : Prénom ». Les deux sont gardés dans
+   ce navigateur seulement (localStorage du site Blue Canvas).
+
+La liste des prénoms vient de n8n (table prénom → comptes Discord du flux) : plus rien à saisir, et
+seuls des prénoms connus de l'alerte sont proposés.
 
 Le script s'active sur `https://*.bluecanvas.io/*` et appelle l'API GraphQL de Blue Canvas avec la
-session déjà ouverte : aucun jeton à saisir.
+session déjà ouverte : aucun jeton Blue Canvas à saisir.
 
 ### Publier une nouvelle version
 

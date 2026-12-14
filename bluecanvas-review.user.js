@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.4.1
+// @version      0.6.0
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -13,7 +13,12 @@
 //
 // La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created à la
 // soumission, deployments/commented), qui prévient les relecteurs (Discord…).
-//   - Prénoms proposés : bouton ⚙ du bloc « Relecteurs », une liste par navigateur (localStorage du site).
+//   - Réglages : onglet ⚙ collé au bord droit de chaque page (ou ⚙ du bloc « Relecteurs ») : adresse du
+//     flux n8n « BlueCanvas - Approbation » et jeton Discord (/bluecanvas), gardés par navigateur
+//     (localStorage du site). n8n donne la liste des prénoms et qui est la personne du jeton.
+//   - Nouvelle demande (/deployments/create/…) : titre vide pré-rempli « [Prénom] ».
+//   - Page d'un déploiement soumis : bloc « Approbations » (qui a approuvé, n8n), Approuver / Retirer ;
+//     n8n prévient l'auteur en message privé Discord.
 //   - Formulaire de création ou brouillon (/deployments/create/…, /deployments/draft/…, /deployments/<n>
 //     d'un brouillon) : les cases écrivent dans l'éditeur de description ; l'enregistrement reste celui
 //     de Blue Canvas, aucun commentaire.
@@ -28,28 +33,205 @@
 (function () {
   'use strict';
 
-  const KEY = 'bcReview.reviewers';
+  // --- Réglages, gardés par navigateur (localStorage du site) ---------------------------------------
 
-  /** Prénoms proposés, saisis par ⚙ ; vide tant que rien n'est saisi. */
+  const KEY = 'bcReview.reviewers'; // prénoms lus dans n8n, gardés pour l'affichage hors connexion
+  const URL_KEY = 'bcReview.n8nUrl';
+  const TOKEN_KEY = 'bcReview.n8nToken';
+  const ME_KEY = 'bcReview.me'; // prénom de la personne du jeton, d'après n8n
+
+  function stored(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function store(key, value) {
+    if (value === '' || value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
+
+  /** Prénoms proposés : la liste de n8n (comptes Discord) ; vide tant que n8n n'a pas répondu. */
   function reviewers() {
     try {
-      const list = JSON.parse(localStorage.getItem(KEY));
+      const list = JSON.parse(stored(KEY, '[]'));
       return Array.isArray(list) ? list : [];
     } catch (e) {
       return [];
     }
   }
 
-  function configure() {
-    const input = prompt('Prénoms des relecteurs, séparés par des virgules :', reviewers().join(', '));
-    if (input === null) return;
-    const list = input.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  const me = () => stored(ME_KEY, '');
+  const configured = () => !!(stored(URL_KEY, '') && stored(TOKEN_KEY, ''));
+
+  // --- n8n (flux « BlueCanvas - Approbation ») -----------------------------------------------------
+
+  /** Appelle le webhook n8n ; renvoie sa réponse JSON, lève une erreur lisible sinon. */
+  async function api(action, data = {}) {
+    const url = stored(URL_KEY, '');
+    const token = stored(TOKEN_KEY, '');
+    if (!url || !token) throw new Error('adresse n8n ou jeton manquant (⚙ à droite de la page)');
+    let res;
     try {
-      localStorage.setItem(KEY, JSON.stringify(list));
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...data, action, token }),
+      });
     } catch (e) {
-      alert('Impossible d\'enregistrer la liste : ' + e.message);
+      throw new Error('n8n injoignable (' + e.message + ')');
     }
-    panel?.remove(); // reconstruit au tick suivant
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'n8n a répondu ' + res.status);
+    return json;
+  }
+
+  /** Relit dans n8n qui est la personne du jeton et la liste des prénoms. */
+  async function refresh() {
+    const r = await api('names');
+    if (!Array.isArray(r.names) || !r.me) throw new Error('réponse de n8n incomplète');
+    localStorage.setItem(KEY, JSON.stringify(r.names));
+    store(ME_KEY, r.me || '');
+    return r;
+  }
+
+  // --- Réglages : onglet flottant + fenêtre ------------------------------------------------------
+
+  let settings = null; // fenêtre ouverte
+
+  function closeSettings() {
+    settings?.remove();
+    settings = null;
+  }
+
+  /** Fenêtre de réglages (adresse n8n, jeton), ouverte par l'onglet flottant ou par ⚙. */
+  function configure() {
+    if (settings) return;
+    const root = el('div', 'bcr-settings');
+
+    const modal = el('section', 'slds-modal slds-fade-in-open');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'bcr-settings-title');
+    modal.style.zIndex = '10001';
+    const box = el('div', 'slds-modal__container');
+    box.style.maxWidth = '36rem';
+
+    const head = el('header', 'slds-modal__header');
+    const title = el('h2', 'slds-modal__title slds-hyphenate', 'Réglages Blue Canvas (script)');
+    title.id = 'bcr-settings-title';
+    head.append(title);
+
+    const body = el('div', 'slds-modal__content slds-p-around_medium');
+    const field = (label, input, help, id) => {
+      const wrap = el('div', 'slds-form-element slds-m-bottom_medium');
+      const lab = el('label', 'slds-form-element__label', label);
+      lab.htmlFor = id || input.id;
+      const ctrl = el('div', 'slds-form-element__control');
+      ctrl.append(input);
+      wrap.append(lab, ctrl);
+      if (help) wrap.append(el('div', 'slds-form-element__help', help));
+      return wrap;
+    };
+
+    const url = el('input', 'slds-input');
+    url.id = 'bcr-settings-url';
+    url.type = 'url';
+    url.spellcheck = false;
+    url.value = stored(URL_KEY, '');
+    url.placeholder = 'https://…/webhook/bluecanvas-api';
+
+    const token = el('input', 'slds-input');
+    token.id = 'bcr-settings-token';
+    token.type = 'password';
+    token.autocomplete = 'off';
+    token.spellcheck = false;
+    token.value = stored(TOKEN_KEY, '');
+    const reveal = button('Afficher', 'slds-button slds-button_neutral slds-m-left_x-small');
+    reveal.addEventListener('click', () => {
+      const hidden = token.type === 'password';
+      token.type = hidden ? 'text' : 'password';
+      reveal.textContent = hidden ? 'Masquer' : 'Afficher';
+    });
+    const tokenRow = el('div');
+    tokenRow.style.cssText = 'display:flex;align-items:center';
+    tokenRow.append(token, reveal);
+
+    const status = el('div', 'slds-text-color_weak', me() ? 'Connecté : ' + me() : '');
+
+    body.append(
+      field('Adresse n8n', url, 'URL du webhook du flux « BlueCanvas - Approbation ».'),
+      field('Jeton', tokenRow, 'Commande /bluecanvas sur Discord, bouton « Recevoir mon jeton par MP ». Il dit qui tu es : ne le partage pas.', token.id),
+      status,
+    );
+
+    const foot = el('footer', 'slds-modal__footer');
+    const cancel = button('Annuler', 'slds-button slds-button_neutral');
+    const save = button('Enregistrer', 'slds-button slds-button_brand');
+    cancel.addEventListener('click', closeSettings);
+    save.addEventListener('click', async () => {
+      if (url.value.trim() && !/^https:\/\//i.test(url.value.trim())) {
+        status.className = 'slds-text-color_error';
+        status.textContent = 'Adresse en https:// obligatoire : le jeton y circule.';
+        return;
+      }
+      try {
+        store(URL_KEY, url.value.trim());
+        store(TOKEN_KEY, token.value.trim());
+        store(ME_KEY, '');
+      } catch (e) {
+        status.textContent = 'Impossible d\'enregistrer : ' + e.message;
+        return;
+      }
+      panel?.remove(); // reconstruit au tick suivant
+      if (!configured()) return closeSettings();
+      save.disabled = true;
+      status.className = 'slds-text-color_weak';
+      status.textContent = 'Vérification auprès de n8n…';
+      try {
+        const r = await refresh();
+        status.className = 'slds-text-color_success';
+        status.textContent = 'Connecté : ' + r.me + ' (' + (r.names || []).length + ' prénoms)';
+        setTimeout(closeSettings, 1200);
+      } catch (e) {
+        status.className = 'slds-text-color_error';
+        status.textContent = 'Enregistré, mais ' + e.message;
+        save.disabled = false;
+      }
+    });
+    foot.append(cancel, save);
+
+    box.append(head, body, foot);
+    modal.append(box);
+    // Clic hors de la fenêtre = Annuler.
+    modal.addEventListener('mousedown', (e) => e.target === modal && closeSettings());
+    modal.addEventListener('keydown', (e) => e.key === 'Escape' && closeSettings());
+
+    const backdrop = el('div', 'slds-backdrop slds-backdrop_open');
+    backdrop.style.zIndex = '10000';
+    root.append(modal, backdrop);
+    document.body.append(root);
+    settings = root;
+    url.focus();
+  }
+
+  /** Petit onglet collé au bord droit de la page, comme les extensions Salesforce. */
+  function settingsTab() {
+    if (document.querySelector('.bcr-tab')) return;
+    const tab = button('⚙', 'bcr-tab', 'Réglages du script Blue Canvas (adresse n8n, jeton)');
+    tab.style.cssText = [
+      'position:fixed', 'right:0', 'top:40%', 'z-index:9999',
+      'width:1.6rem', 'height:3rem', 'padding:0', 'border:1px solid #c9c9c9', 'border-right:none',
+      'border-radius:.5rem 0 0 .5rem', 'background:#0176d3', 'color:#fff', 'font-size:1rem',
+      'cursor:pointer', 'opacity:.55', 'box-shadow:0 2px 4px rgba(0,0,0,.2)', 'transition:opacity .15s',
+    ].join(';');
+    tab.addEventListener('mouseenter', () => (tab.style.opacity = '1'));
+    tab.addEventListener('mouseleave', () => (tab.style.opacity = '.55'));
+    tab.addEventListener('click', configure);
+    document.body.append(tab);
   }
 
   // Les sauts de ligne de l'éditeur arrivent en « <br> » en fin de ligne : ni prénom, ni à perdre.
@@ -95,7 +277,7 @@
 
   async function load(number) {
     const d = await gql(
-      'query($n:Int!){deployment(number:$n){id isDraft description} deploymentDiscussion(number:$n){body}}',
+      'query($n:Int!){deployment(number:$n){id isDraft title description} deploymentDiscussion(number:$n){body}}',
       { n: number }
     );
     return { ...d.deployment, description: d.deployment.description || '', comments: d.deploymentDiscussion };
@@ -176,7 +358,7 @@
     const wrap = el('div');
     const list = reviewers();
     const names = [...list, ...selected.filter((n) => !list.includes(n))];
-    if (!names.length) wrap.append(el('span', 'slds-text-color_weak', 'Aucun prénom : ⚙ pour en saisir. '));
+    if (!names.length) wrap.append(el('span', 'slds-text-color_weak', 'Aucun prénom : ⚙ pour régler l\'adresse n8n et le jeton. '));
     const boxes = names.map((n) => {
       const label = el('label');
       label.style.cssText = 'display:inline-flex;align-items:center;margin-right:.75rem;white-space:nowrap;cursor:pointer';
@@ -191,7 +373,7 @@
     });
     const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
     boxes.forEach((b) => b.addEventListener('change', () => onChange(picked())));
-    const gear = button('⚙', 'slds-button slds-button_icon', 'Modifier la liste des prénoms');
+    const gear = button('⚙', 'slds-button slds-button_icon', 'Réglages : adresse n8n, jeton');
     gear.addEventListener('click', configure);
     wrap.append(gear);
     return wrap;
@@ -252,6 +434,62 @@
     return li;
   }
 
+  const when = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  };
+
+  /** Bloc « Approbations » de l'en-tête : qui a approuvé (n8n), et bouton Approuver / Retirer. */
+  function approvalsBlock(number, title) {
+    const li = el('li', 'slds-page-header__detail-block bcr-approvals');
+    li.append(el('div', 'slds-text-title slds-truncate', 'Approbations'));
+    const value = el('span', 'inline-flex items-center');
+    const summary = el('span', 'slds-text-color_weak', '…');
+    summary.style.whiteSpace = 'nowrap';
+    const act = button('', 'slds-button slds-button_neutral slds-button_small slds-m-left_x-small');
+    act.style.display = 'none';
+    value.append(summary, act);
+    li.append(value);
+
+    let mine = false;
+    const show = (list) => {
+      mine = list.some((a) => a.me);
+      summary.className = list.length ? 'slds-text-color_success' : 'slds-text-color_weak';
+      summary.textContent = list.length ? '✅ ' + list.map((a) => a.name).join(', ') : 'Aucune';
+      summary.title = list.map((a) => a.name + (a.at ? ' : ' + when(a.at) : '')).join('\n');
+      act.textContent = mine ? 'Retirer' : 'Approuver';
+      act.title = mine ? 'Retirer mon approbation' : 'Approuver ce déploiement en mon nom';
+      act.className = 'slds-button slds-button_small slds-m-left_x-small ' + (mine ? 'slds-button_neutral' : 'slds-button_brand');
+      act.style.display = '';
+      act.disabled = false;
+    };
+    const fail = (e) => {
+      summary.className = 'slds-text-color_error';
+      summary.textContent = e.message;
+      act.disabled = false;
+    };
+    const call = (action) =>
+      api(action, { deployment: number, deployments: [number], title })
+        .then((r) => {
+          const list = r.approvals?.[number];
+          if (!Array.isArray(list)) throw new Error('réponse de n8n incomplète');
+          show(list);
+        })
+        .catch(fail);
+
+    if (!configured()) {
+      summary.textContent = '⚙ à régler (à droite de la page)';
+    } else {
+      call('status');
+    }
+    act.addEventListener('click', () => {
+      act.disabled = true;
+      summary.textContent = '…';
+      call(mine ? 'unapprove' : 'approve');
+    });
+    return li;
+  }
+
   /** Champ « Relecteurs » sous la description d'un formulaire (création, brouillon). */
   function formBlock(ed) {
     const box = el('div', 'slds-form-element slds-m-top_x-small');
@@ -272,13 +510,21 @@
   }
 
   async function showPage(number) {
+    const path = location.pathname;
     const cur = await load(number);
+    if (location.pathname !== path) return; // page quittée pendant la lecture : rien à accrocher
     // Un brouillon s'ouvre en formulaire : écrire par l'API serait écrasé par son enregistrement.
     if (cur.isDraft) return formPage();
     const row = await waitFor(() => document.querySelector('.slds-page-header__detail-row'));
-    if (!row) return;
+    if (!row || location.pathname !== path) return;
     panel = headerBlock(number, cur.description);
     row.append(panel);
+    const approvals = approvalsBlock(number, cur.title || '');
+    row.append(approvals);
+    // Retiré avec le bloc Relecteurs : les deux sont reconstruits ensemble au tick suivant.
+    new MutationObserver((_, obs) => {
+      if (!panel?.isConnected) approvals.remove(), obs.disconnect();
+    }).observe(row, { childList: true });
   }
 
   async function formPage() {
@@ -287,6 +533,20 @@
     if (!field) return;
     panel = formBlock(ed);
     field.after(panel);
+    if (location.pathname.startsWith('/deployments/create/')) prefixTitle();
+  }
+
+  /**
+   * Nouvelle demande : titre pré-rempli « [Prénom] », seule trace de l'auteur sur le compte partagé
+   * (lue par les filtres de la liste et par n8n). Seulement si le titre est vide.
+   */
+  function prefixTitle() {
+    const name = me();
+    const input = document.querySelector('input[placeholder="Deployment Title"]');
+    if (!name || !input || input.value.trim()) return;
+    // v-model de Blue Canvas : passer par le setter natif puis l'événement input.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '[' + name + '] ');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   // --- Filtres Auteur / Relecteur de la liste des déploiements -----------------------------------
@@ -427,7 +687,7 @@
       if (!names.length) {
         const li = el('li', 'slds-listbox__item');
         li.append(el('div', 'slds-media slds-listbox__option slds-listbox__option_plain slds-text-color_weak',
-          reviewers().length ? 'Aucun prénom' : 'Aucun prénom : ⚙ sur un déploiement'));
+          reviewers().length ? 'Aucun prénom' : 'Aucun prénom : ⚙ à droite de la page'));
         ul.append(li);
       }
       names.forEach((n, i) => {
@@ -545,6 +805,7 @@
   let pending = false;
 
   function tick() {
+    settingsTab();
     const path = location.pathname;
     if (/^\/deployments(\/[a-z]+)?$/.test(path)) listTick();
     const show = path.match(/^\/deployments\/(\d+)$/);
@@ -560,6 +821,8 @@
       .finally(() => (pending = false));
   }
 
+  // Une relecture par chargement de page : prénoms et identité suivent la liste de n8n.
+  if (configured()) refresh().catch((e) => console.warn('[relecteurs] n8n :', e.message));
   setInterval(tick, 1000);
-  window.BCReview = { parse, withLine, save: persist, reviewers };
+  window.BCReview = { parse, withLine, save: persist, reviewers, me };
 })();
