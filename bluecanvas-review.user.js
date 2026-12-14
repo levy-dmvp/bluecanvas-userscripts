@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.6.1
+// @version      0.6.2
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -13,7 +13,7 @@
 //
 // La ligne review: est faite pour être lue par un webhook Blue Canvas (deployments/created à la
 // soumission, deployments/commented), qui prévient les relecteurs (Discord…).
-//   - Réglages : onglet ⚙ collé au bord droit de chaque page (ou ⚙ du bloc « Relecteurs »), ouverts
+//   - Réglages : onglet ⚙ collé au bord droit de chaque page, ouverts
 //     d'eux-mêmes à chaque chargement tant qu'ils ne sont pas remplis : adresse du
 //     flux n8n « BlueCanvas - Approbation » et jeton Discord (/bluecanvas), gardés par navigateur
 //     (localStorage du site). n8n donne la liste des prénoms et qui est la personne du jeton.
@@ -21,7 +21,7 @@
 //   - Page d'un déploiement soumis : bloc « Approbations » (qui a approuvé, n8n), Approuver / Retirer ;
 //     n8n prévient l'auteur en message privé Discord.
 //   - Formulaire de création ou brouillon (/deployments/create/…, /deployments/draft/…, /deployments/<n>
-//     d'un brouillon) : les cases écrivent dans l'éditeur de description ; l'enregistrement reste celui
+//     d'un brouillon) : la liste « Relecteurs » écrit dans l'éditeur de description ; l'enregistrement reste celui
 //     de Blue Canvas, aucun commentaire.
 //   - Page d'un déploiement soumis (/deployments/<n>) : bloc dans l'en-tête ; « Enregistrer » met à jour la description (mutation
 //     native UpdateDeploymentDescription) et poste un commentaire « review: … » pour les seuls relecteurs
@@ -140,7 +140,7 @@
     settings = null;
   }
 
-  /** Fenêtre de réglages (adresse n8n, jeton), ouverte par l'onglet flottant ou par ⚙. */
+  /** Fenêtre de réglages (adresse n8n, jeton), ouverte par l'onglet flottant. */
   function configure() {
     if (settings) return;
     const root = el('div', 'bcr-settings');
@@ -402,30 +402,158 @@
     return b;
   }
 
-  /** Cases des prénoms de la liste et de ceux déjà dans la ligne, plus ⚙ pour éditer la liste. */
-  function checkboxes(selected, onChange) {
-    const wrap = el('div');
+  /** Sprite des icônes utilitaires SLDS de Blue Canvas (nom haché), repris d'une icône de la page. */
+  const utilitySprite = () =>
+    ([...document.querySelectorAll('use')]
+      .map((u) => u.getAttribute('xlink:href') || u.getAttribute('href') || '')
+      .find((h) => /#(down|close|chevrondown)$/.test(h)) || '').split('#')[0];
+
+  /**
+   * Liste à choix multiples (combobox SLDS) : champ qui filtre les prénoms, options cochées au clic sans
+   * fermer la liste, prénoms choisis en pastilles retirables sous le champ. Ordre : celui de la liste.
+   */
+  function multiSelect(selected, onChange) {
     const list = reviewers();
     const names = [...list, ...selected.filter((n) => !list.includes(n))];
-    if (!names.length) wrap.append(el('span', 'slds-text-color_weak', 'Aucun prénom : ⚙ pour régler l\'adresse n8n et le jeton. '));
-    const boxes = names.map((n) => {
-      const label = el('label');
-      label.style.cssText = 'display:inline-flex;align-items:center;margin-right:.75rem;white-space:nowrap;cursor:pointer';
-      const cb = el('input');
-      cb.type = 'checkbox';
-      cb.value = n;
-      cb.checked = selected.includes(n);
-      cb.style.marginRight = '.25rem';
-      label.append(cb, n);
-      wrap.append(label);
-      return cb;
+    let picked = names.filter((n) => selected.includes(n));
+    const sprite = utilitySprite();
+
+    const root = el('div', 'slds-form-element bcr-multi');
+    const control = el('div', 'slds-form-element__control');
+    const container = el('div', 'slds-combobox_container slds-has-selection');
+    const combo = el('div', 'slds-combobox slds-dropdown-trigger slds-dropdown-trigger_click');
+    combo.style.position = 'relative';
+    combo.setAttribute('role', 'combobox');
+    combo.setAttribute('aria-haspopup', 'listbox');
+    combo.setAttribute('aria-expanded', 'false');
+    const field = el('div', 'slds-combobox__form-element slds-input-has-icon slds-input-has-icon_right');
+    field.setAttribute('role', 'none');
+    const input = el('input', 'slds-input slds-combobox__input');
+    Object.assign(input, { type: 'text', autocomplete: 'off', placeholder: names.length ? 'Choisir des relecteurs' : 'Aucun prénom : ⚙ à droite de la page' });
+    input.setAttribute('role', 'textbox');
+    input.disabled = !names.length;
+    field.append(input);
+    if (sprite) {
+      const down = el('span', 'slds-icon_container slds-icon-utility-down slds-input__icon slds-input__icon_right');
+      down.append(icon(sprite, 'down', 'slds-icon slds-icon_x-small slds-icon-text-default'));
+      field.append(down);
+    }
+
+    // Liste dans le bloc (et non dans body) : un clic sur une option reste un clic dans le bloc.
+    // Blue Canvas passe ses .slds-dropdown en position fixed : on la ramène sous le champ.
+    const drop = el('div', 'slds-dropdown slds-dropdown_length-5 slds-dropdown_fluid');
+    drop.style.cssText = 'display:none;position:absolute;top:100%;left:0;right:0;transform:none;margin-top:.125rem';
+    const ul = el('ul', 'slds-listbox slds-listbox_vertical');
+    ul.setAttribute('role', 'listbox');
+    ul.setAttribute('aria-multiselectable', 'true');
+    drop.append(ul);
+    combo.append(field, drop);
+    container.append(combo);
+
+    const pills = el('div', 'slds-listbox_selection-group');
+    pills.style.cssText = 'padding:0;height:auto;margin-top:.25rem';
+    const pillList = el('ul', 'slds-listbox slds-listbox_horizontal');
+    pillList.setAttribute('role', 'listbox');
+    pills.append(pillList);
+    control.append(container, pills);
+    root.append(control);
+
+    function toggle(n) {
+      picked = picked.includes(n) ? picked.filter((p) => p !== n) : names.filter((m) => m === n || picked.includes(m));
+      renderPills();
+      // Options mises à jour sur place : un clic qui remonte au document vise encore un nœud de la page.
+      ul.querySelectorAll('[role=option]').forEach((o) => {
+        const on = picked.includes(o.dataset.name);
+        o.classList.toggle('slds-is-selected', on);
+        o.setAttribute('aria-selected', String(on));
+      });
+      onChange(picked);
+    }
+
+    function renderOptions() {
+      const q = fold(input.value);
+      ul.replaceChildren();
+      const shown = names.filter((n) => fold(n).includes(q));
+      if (!shown.length) {
+        const li = el('li', 'slds-listbox__item');
+        li.append(el('div', 'slds-media slds-listbox__option slds-listbox__option_plain slds-text-color_weak', 'Aucun prénom'));
+        ul.append(li);
+      }
+      shown.forEach((n) => {
+        const li = el('li', 'slds-listbox__item');
+        li.setAttribute('role', 'presentation');
+        const on = picked.includes(n);
+        const opt = el('div', 'slds-media slds-listbox__option slds-listbox__option_plain slds-media_small' + (on ? ' slds-is-selected' : ''));
+        opt.setAttribute('role', 'option');
+        opt.setAttribute('aria-selected', String(on));
+        opt.dataset.name = n;
+        const fig = el('span', 'slds-media__figure slds-listbox__option-icon');
+        fig.append(icon(sprite, 'check', 'slds-icon slds-icon_x-small slds-listbox__icon-selected'));
+        const body = el('span', 'slds-media__body');
+        body.append(el('span', 'slds-truncate', n));
+        opt.append(fig, body);
+        opt.addEventListener('mouseenter', () => {
+          ul.querySelectorAll('.slds-has-focus').forEach((o) => o.classList.remove('slds-has-focus'));
+          opt.classList.add('slds-has-focus');
+        });
+        opt.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus dans le champ
+        opt.addEventListener('click', () => {
+          toggle(n);
+          if (input.value) (input.value = ''), renderOptions(); // recherche suivante repart de zéro
+        });
+        li.append(opt);
+        ul.append(li);
+      });
+    }
+
+    function renderPills() {
+      pillList.replaceChildren(
+        ...picked.map((n) => {
+          const li = el('li', 'slds-listbox-item');
+          li.setAttribute('role', 'presentation');
+          const pill = el('span', 'slds-pill');
+          pill.setAttribute('role', 'option');
+          pill.append(el('span', 'slds-pill__label', n));
+          const x = button(sprite ? '' : '×', 'slds-button slds-button_icon slds-button_icon slds-pill__remove', 'Retirer ' + n);
+          if (sprite) x.append(icon(sprite, 'close', 'slds-button__icon'));
+          x.addEventListener('mousedown', (e) => e.preventDefault());
+          x.addEventListener('click', () => toggle(n));
+          pill.append(x);
+          li.append(pill);
+          return li;
+        })
+      );
+      pills.style.display = picked.length ? '' : 'none';
+    }
+
+    function open() {
+      renderOptions();
+      drop.style.display = 'block';
+      combo.classList.add('slds-is-open');
+      combo.setAttribute('aria-expanded', 'true');
+    }
+
+    function close() {
+      drop.style.display = 'none';
+      combo.classList.remove('slds-is-open');
+      combo.setAttribute('aria-expanded', 'false');
+      input.value = '';
+    }
+
+    input.addEventListener('focus', open);
+    input.addEventListener('click', () => drop.style.display === 'none' && open());
+    input.addEventListener('input', open);
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') input.blur();
+      if (e.key === 'Enter') {
+        e.preventDefault(); // champ dans le formulaire de Blue Canvas : Entrée le soumettrait
+        const focus = ul.querySelector('.slds-has-focus[role=option]') || ul.querySelector('[role=option]');
+        focus?.click();
+      }
     });
-    const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
-    boxes.forEach((b) => b.addEventListener('change', () => onChange(picked())));
-    const gear = button('⚙', 'slds-button slds-button_icon', 'Réglages : adresse n8n, jeton');
-    gear.addEventListener('click', configure);
-    wrap.append(gear);
-    return wrap;
+    renderPills();
+    return root;
   }
 
   /**
@@ -464,7 +592,7 @@
     save.disabled = true;
     let picked = current;
     menu.append(
-      checkboxes(current, (names) => {
+      multiSelect(current, (names) => {
         picked = names;
         save.disabled = false;
         status.textContent = '';
@@ -476,7 +604,7 @@
 
     edit.addEventListener('click', () => (menu.style.display = menu.style.display === 'none' ? 'block' : 'none'));
     document.addEventListener('click', (e) => {
-      if (!li.contains(e.target)) menu.style.display = 'none';
+      if (!e.composedPath().includes(li)) menu.style.display = 'none';
     });
     save.addEventListener('click', async () => {
       save.disabled = true;
@@ -574,7 +702,7 @@
   function formBlock(ed) {
     const box = el('div', 'slds-form-element slds-m-top_x-small');
     box.append(el('span', 'slds-form-element__label', 'Relecteurs'));
-    box.append(checkboxes(parse(editorText(ed)), (names) => writeEditor(ed, names)));
+    box.append(multiSelect(parse(editorText(ed)), (names) => writeEditor(ed, names)));
     return box;
   }
 

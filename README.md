@@ -9,16 +9,17 @@ Convention de remplacement : une ligne `review: Prénom, Prénom` dans la descri
 (ou dans un commentaire). Un webhook Blue Canvas branché sur un outil d'alerte (n8n, Discord…) lit
 cette ligne et prévient les personnes citées.
 
-Le script ajoute un bloc « Relecteurs » à cases à cocher : dans l'en-tête d'un déploiement (à côté
-de Status, From, To…, bouton ✎) et sous la description des formulaires de création et des brouillons.
+Le script ajoute un bloc « Relecteurs », une liste à choix multiples (saisie pour filtrer les prénoms,
+prénoms choisis en pastilles retirables) : dans l'en-tête d'un déploiement (à côté de Status, From,
+To…, bouton ✎) et sous la description des formulaires de création et des brouillons.
 
-- **Création et brouillons** : les cases écrivent la ligne `review:` dans l'éditeur de description.
+- **Création et brouillons** : la liste écrit la ligne `review:` dans l'éditeur de description.
   On enregistre ensuite avec les boutons habituels de Blue Canvas.
 - **Déploiement soumis** : « Enregistrer » réécrit la ligne dans la description, puis poste un
   commentaire `review: …` pour les seules personnes ajoutées qui n'ont encore jamais été citées sur ce
   déploiement (ni dans la ligne, ni dans un commentaire `review:`). Retirer quelqu'un ne poste rien.
   Le commentaire sert d'alerte : Blue Canvas n'envoie aucun webhook quand une description change.
-- À l'ouverture, les cases reprennent la ligne `review:` déjà présente. Le reste de la description
+- À l'ouverture, la liste reprend la ligne `review:` déjà présente. Le reste de la description
   n'est jamais modifié.
 - **Affichage** : les blocs « Relecteurs » et « Approbations » apparaissent en même temps que l'en-tête
   de Blue Canvas, avec un petit spinner le temps que les données arrivent. Un déploiement déjà ouvert
@@ -48,7 +49,7 @@ bouton pour recevoir ton jeton en MP.
    [bluecanvas-review.user.js](https://raw.githubusercontent.com/levy-dmvp/bluecanvas-userscripts/main/bluecanvas-review.user.js)
    et cliquer « Installer ». Tampermonkey vérifie ensuite lui-même les nouvelles versions.
 3. Sur Discord, `/bluecanvas` puis « Recevoir mon jeton par MP ». En redemander un remplace l'ancien.
-4. Onglet ⚙ collé au bord droit de la page Blue Canvas (ou bouton ⚙ du bloc « Relecteurs ») :
+4. Onglet ⚙ collé au bord droit de la page Blue Canvas :
    - **Adresse n8n** : URL du webhook du flux « BlueCanvas - Approbation » (`…/webhook/bluecanvas-api`) ;
    - **Jeton** : celui de l'étape 3 (champ masqué, bouton « Afficher »).
 
