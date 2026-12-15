@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.6.2
+// @version      0.6.3
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -23,7 +23,7 @@
 //   - Formulaire de création ou brouillon (/deployments/create/…, /deployments/draft/…, /deployments/<n>
 //     d'un brouillon) : la liste « Relecteurs » écrit dans l'éditeur de description ; l'enregistrement reste celui
 //     de Blue Canvas, aucun commentaire.
-//   - Page d'un déploiement soumis (/deployments/<n>) : bloc dans l'en-tête ; « Enregistrer » met à jour la description (mutation
+//   - Page d'un déploiement soumis (/deployments/<n> et ses onglets /discussion, /files…) : bloc dans l'en-tête ; « Enregistrer » met à jour la description (mutation
 //     native UpdateDeploymentDescription) et poste un commentaire « review: … » pour les seuls relecteurs
 //     jamais pingés sur ce déploiement (absents de l'ancienne ligne et des commentaires review:). Retirer
 //     quelqu'un ne poste rien.
@@ -1065,19 +1065,23 @@
   let pending = false;
   let runs = 0; // numéro de la dernière construction : une plus ancienne encore en attente n'accroche rien
 
+  /** Onglets d'un déploiement (/deployments/<n>/discussion, /files…) : même page, même en-tête. */
+  const routeKey = (path) => path.replace(/^(\/deployments\/\d+)\/.*$/, '$1');
+
   function tick() {
     settingsTab();
     const path = location.pathname;
+    const key = routeKey(path);
     if (/^\/deployments(\/[a-z]+)?$/.test(path)) listTick();
-    const show = path.match(/^\/deployments\/(\d+)$/);
+    const show = key.match(/^\/deployments\/(\d+)$/);
     const form = /^\/deployments\/(create|draft)\//.test(path);
-    if (path === route && (pending || panel?.isConnected || !(show || form))) return;
-    route = path;
+    if (key === route && (pending || panel?.isConnected || !(show || form))) return;
+    route = key;
     panel?.remove();
     panel = null;
     const run = ++runs;
     if (!show && !form) return;
-    const alive = () => run === runs && location.pathname === path;
+    const alive = () => run === runs && routeKey(location.pathname) === key;
     pending = true;
     (show ? showPage(+show[1], alive) : formPage(alive))
       .catch((e) => console.warn('[relecteurs]', e))
