@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Blue Canvas : relecteurs (review:)
 // @namespace    https://github.com/levy-dmvp/bluecanvas-userscripts
-// @version      0.6.3
+// @version      0.6.4
 // @author       Levy Naly
 // @description  Cases « Relecteurs » qui lisent et écrivent la ligne « review: Prénom, Prénom » de la description d'un déploiement Blue Canvas.
 // @match        https://*.bluecanvas.io/*
@@ -138,6 +138,16 @@
   function closeSettings() {
     settings?.remove();
     settings = null;
+  }
+
+  /**
+   * Blue Canvas monte son application sur body et le vide alors : une fenêtre ouverte avant ce montage
+   * (ordre variable selon le navigateur) est remise en place, saisie comprise.
+   */
+  function keepSettings() {
+    if (!settings || settings.isConnected) return;
+    document.body.append(settings);
+    settings.querySelector('input').focus();
   }
 
   /** Fenêtre de réglages (adresse n8n, jeton), ouverte par l'onglet flottant. */
@@ -1070,6 +1080,7 @@
 
   function tick() {
     settingsTab();
+    keepSettings();
     const path = location.pathname;
     const key = routeKey(path);
     if (/^\/deployments(\/[a-z]+)?$/.test(path)) listTick();
